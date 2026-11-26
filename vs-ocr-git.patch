@@ -1,0 +1,88 @@
+From 9f48dd29c7de97d660ece9a11f363bdb06952501 Mon Sep 17 00:00:00 2001
+From: Fredrik Mellbin <fredrik.mellbin@gmail.com>
+Date: Fri, 10 Jul 2026 17:38:12 +0200
+Subject: [PATCH] Fix the datapath argument corrupting language Fix tesseract
+ memory being freed the wrong way Check for null/errors more
+
+---
+ src/ocr.c | 53 +++++++++++++++++++++++++++++++++++++++--------------
+ 1 file changed, 39 insertions(+), 14 deletions(-)
+
+diff --git a/src/ocr.c b/src/ocr.c
+index cf77e05..696b982 100644
+--- a/src/ocr.c
++++ b/src/ocr.c
+@@ -111,17 +111,26 @@ static const VSFrame *VS_CC OCRGetFrame(int n, int activationReason,
+             char *result = TessBaseAPIRect(api, srcp, 1,
+                 stride, 0, 0, width, height);
+             int *confs = TessBaseAPIAllWordConfidences(api);
+-            int length = strlen(result);
+ 
+-            for (; length > 0 && isspace(result[length - 1]); length--);
+-            vsapi->mapSetData(m, "OCRString", result, length, dtUtf8, maReplace);
++            if (result) {
++                int length = strlen(result);
+ 
+-            for (i = 0; confs[i] != -1; i++) {
+-                vsapi->mapSetInt(m, "OCRConfidence", confs[i], maAppend);
++                for (; length > 0 &&
++                       isspace((unsigned char)result[length - 1]); length--);
++                vsapi->mapSetData(m, "OCRString", result, length,
++                    dtUtf8, maReplace);
++            } else {
++                vsapi->mapSetData(m, "OCRString", "", 0, dtUtf8, maReplace);
+             }
+ 
+-            free(confs);
+-            free(result);
++            if (confs) {
++                for (i = 0; confs[i] != -1; i++) {
++                    vsapi->mapSetInt(m, "OCRConfidence", confs[i], maAppend);
++                }
++            }
++
++            TessDeleteIntArray(confs);
++            TessDeleteText(result);
+         }
+ 
+         TessBaseAPIEnd(api);
+@@ -231,16 +240,32 @@ static void VS_CC OCRCreate(const VSMap *in, VSMap *out, void *userData,
+     size = vsapi->mapGetDataSize(in, "datapath", 0, &err);
+ 
+     if (!err) {
+-        d.language = szterm(opt, size);
++        d.datapath = szterm(opt, size);
+ #ifdef _WIN32
+     } else {
+         VSPlugin *ocr_plugin = vsapi->getPluginByID("biz.srsfckn.ocr", core);
+-        const char *plugin_path = vsapi->getPluginPath(ocr_plugin);
+-        char *last_slash = strrchr(plugin_path, '/');
+-        const char *defpath = "tessdata/";
+-        d.datapath = malloc(last_slash - plugin_path + 1 + strlen(defpath) + 1);
+-        memcpy(d.datapath, plugin_path, last_slash - plugin_path + 1);
+-        memcpy(d.datapath + (last_slash - plugin_path) + 1, defpath, strlen(defpath) + 1);
++        const char *plugin_path =
++            ocr_plugin ? vsapi->getPluginPath(ocr_plugin) : NULL;
++
++        if (plugin_path) {
++            const char *defpath = "tessdata/";
++            const char *fwd = strrchr(plugin_path, '/');
++            const char *bwd = strrchr(plugin_path, '\\');
++            const char *last_slash = fwd;
++            size_t dirlen;
++
++            if (bwd && (!last_slash || bwd > last_slash))
++                last_slash = bwd;
++
++            dirlen = last_slash ? (size_t)(last_slash - plugin_path) + 1 : 0;
++
++            d.datapath = malloc(dirlen + strlen(defpath) + 1);
++
++            if (d.datapath) {
++                memcpy(d.datapath, plugin_path, dirlen);
++                memcpy(d.datapath + dirlen, defpath, strlen(defpath) + 1);
++            }
++        }
+ #endif
+     }
+ 
